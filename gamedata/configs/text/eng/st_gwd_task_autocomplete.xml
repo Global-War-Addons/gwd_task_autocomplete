@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Strings of the gwd_task_autocomplete addon (English). The same ids in text\rus and text\eng. -->
+<string_table>
+    <string id="ui_mm_gwd_task_autocomplete">
+        <text>Autocomplete tasks</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_enabled">
+        <text>Complete finished tasks automatically</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_enabled_hint">
+        <text>A finished task closes itself and the reward comes at once, without going back to the quest giver. Applies to native dynamic tasks (except fetch, delivery and storyline ones) and to tasks of addons that allow it.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_mode">
+        <text>Task selection mode</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_mode_hint">
+        <text>1 - all suitable tasks; 2 - all except the exclusion list (default); 3 - only the tasks of the whitelist. The lists are edited at the top of the addon script.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_commission">
+        <text>Autocomplete commission, %</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_commission_hint">
+        <text>The percent of the money reward taken back for the automatic completion. 0 - no commission. Taken only from an explicit money reward (reward_money) and from tasks of addons; a reward given on completion of a native task (on_complete) is not counted.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_delay">
+        <text>Delay before closing, s</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_delay_hint">
+        <text>How many seconds after "ready" the task closes itself.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_poll">
+        <text>Native task check, s</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_poll_hint">
+        <text>How often native tasks are checked. Lower - faster reaction, higher - less load.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_notify">
+        <text>Notify in the PDA</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_notify_hint">
+        <text>Show the news "Task completed automatically" with the title and the reward.</text>
+    </string>
+    <string id="st_gwd_autocomplete_notify">
+        <text>Task completed automatically</text>
+    </string>
+    <string id="st_gwd_autocomplete_notify_reward">
+        <text>Reward: %s.</text>
+    </string>
+</string_table>

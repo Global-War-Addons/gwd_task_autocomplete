@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Strings of the gwd_task_autocomplete addon (русский). The same ids in text\rus and text\eng. -->
+<string_table>
+    <string id="ui_mm_gwd_task_autocomplete">
+        <text>Автозавершение заданий</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_enabled">
+        <text>Закрывать выполненные задания автоматически</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_enabled_hint">
+        <text>Выполненное задание закрывается само, награда приходит сразу, без возвращения к заказчику. Касается нативных динамических заданий (кроме «принести предмет», «доставка» и сюжетных) и заданий аддонов, которые разрешили это.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_mode">
+        <text>Режим выбора заданий</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_mode_hint">
+        <text>1 - все подходящие задания; 2 - все, кроме списка исключений (по умолчанию); 3 - только задания из белого списка. Списки правятся в начале скрипта аддона.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_commission">
+        <text>Комиссия за автозавершение, %</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_commission_hint">
+        <text>Какой процент денежной награды забирается назад за автозавершение. 0 - без комиссии. Берётся только с явной денежной награды (reward_money) и с заданий аддонов; награда, выдаваемая при завершении нативного задания (on_complete), не учитывается.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_delay">
+        <text>Задержка перед закрытием, с</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_delay_hint">
+        <text>Через сколько секунд после «готово» задание закрывается само.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_poll">
+        <text>Проверка нативных заданий, с</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_poll_hint">
+        <text>Как часто проверяются нативные задания. Меньше - быстрее реакция, больше - реже нагрузка.</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_notify">
+        <text>Уведомлять в ПДА</text>
+    </string>
+    <string id="ui_mm_gwd_autocomplete_notify_hint">
+        <text>Показывать новость «Задание выполнено автоматически» с названием и наградой.</text>
+    </string>
+    <string id="st_gwd_autocomplete_notify">
+        <text>Задание выполнено автоматически</text>
+    </string>
+    <string id="st_gwd_autocomplete_notify_reward">
+        <text>Награда: %s.</text>
+    </string>
+</string_table>

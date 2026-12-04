@@ -1,0 +1,365 @@
+-- gwd_task_autocomplete_main - entry point of the gwd_task_autocomplete addon: a task whose conditions are done
+-- closes itself and the reward comes at once, without going back to the quest giver.
+--
+-- What the player sees (everything is off by default, the options are in the tab "Autocomplete tasks"):
+--   1. The task becomes "ready to turn in" (all objectives done). After a short delay (option) the addon completes it
+--      by itself: the reward is given as if the task was turned in, one PDA news "Task completed automatically".
+--   2. Optional commission: a percent of the money reward is taken back (0% by default).
+--
+-- Which tasks are touched:
+--   - Tasks of addons (addons.register_task): ONLY the ones that say it is safe - def.remote_ok = true (the task needs
+--     nothing from the NPC at turn-in: on_turn_in / take_fetched get npc = nil on a remote completion, see
+--     gw_tasks.on_task_end). Tasks without the flag are never closed: a quest that takes an item back from the same NPC
+--     (gwd_quests_weapon_repair, contract, parts ...) would break. Tasks of the base with turn_in = false are closed by
+--     the base itself and are skipped here. Tasks with turn_in_refuse(_text) are skipped (the NPC refusal is a part of
+--     the design of the quest).
+--   - Native tasks of task_manager.ltx (dynamic ones: kill a squad, ...): when the stage is stage_complete. Fetch and
+--     delivery tasks (they need an item exchange in a dialog) and storyline tasks are never touched. The reward of such
+--     a task is given straight to the actor (task_objects.CGeneralTask:give_reward does not need an NPC for that).
+--   - The mode option decides which ids pass: 1 - all, 2 - all except LIST (default), 3 - only LIST.
+--
+-- LIST: task ids, or "@<addon id>" for all tasks of an addon. Edit it here to whitelist / blacklist tasks.
+--
+-- Logs: utils.debug (-logs / -dbgdev), lines start with [addon:gwd_task_autocomplete].
+
+local ADDON_ID = "gwd_task_autocomplete"
+
+local OPT_TAB = "gwd_task_autocomplete"
+local OPT_TAB_ORDER = 978
+local OPT_PREFIX = OPT_TAB .. ":gwd_autocomplete_"
+
+-- Values of the option "mode" (a track 1..3: the track shows a number, the hint of the option tells what it means)
+local MODE_ALL = 1
+local MODE_EXCEPT = 2
+local MODE_ONLY = 3
+
+local DEFAULT_DELAY_SEC = 2
+local DEFAULT_POLL_SEC = 5
+local MAX_COMMISSION_PCT = 50
+
+-- Ids of the list for the modes "except" / "only": ["<task id>"] = true or ["@<addon id>"] = true
+local LIST = {}
+
+-- Name of the periodic timer (addons.timer: the key is "<addon id>/<name>"); one tick per second
+local TIMER_NAME = "poll"
+local TICK_SEC = 1
+
+-- addon task id -> real time (ms) when it was seen ready; native task id -> real time when it was seen on stage_complete
+local ready_since = {}
+local native_since = {}
+-- ids of addon tasks completed by this addon: the commission is taken at their "completed" event
+local auto_closed = {}
+-- native task id -> {fee, t}: the commission waits until the engine gave the reward of the completed task
+local pending_fee = {}
+local next_native_poll = 0
+local subscribed = false
+
+local function log(fmt, ...)
+  utils.debug("[addon:" .. ADDON_ID .. "] " .. fmt, ...)
+end
+
+local function opt(name)
+  return addons.options.get(OPT_PREFIX .. name)
+end
+
+local function enabled()
+  return opt("enabled") == true
+end
+
+local function mode_allows(id, owner)
+  local mode = math.floor(tonumber(opt("mode")) or MODE_EXCEPT)
+  if mode == MODE_ALL then
+    return true
+  end
+  local listed = LIST[id] == true or (owner ~= nil and LIST["@" .. tostring(owner)] == true)
+  if mode == MODE_ONLY then
+    return listed
+  end
+  return not listed
+end
+
+-- Percent of the money reward taken back as a commission (0 - nothing)
+local function fee_of(money)
+  local pct = math.max(0, math.min(MAX_COMMISSION_PCT, math.floor(tonumber(opt("commission")) or 0)))
+  money = tonumber(money) or 0
+  if pct <= 0 or money <= 0 then
+    return 0
+  end
+  return math.floor(money * pct / 100)
+end
+
+local function apply_fee(fee)
+  if not db.actor or not fee or fee <= 0 then
+    return
+  end
+  -- Never take more than the actor has (the reward may be spent at once by other scripts)
+  local amount = math.min(fee, db.actor:money())
+  if amount <= 0 then
+    return
+  end
+  db.actor:give_money(-amount)
+  news_manager.relocate_money(db.actor, "out", amount)
+  log("commission taken: %s", amount)
+end
+
+-- Title of the PDA task (a task of any kind has a CGeneralTask in task_manager.task_info), "" when unknown
+local function title_of(id)
+  local tsk = task_manager.get_task_manager().task_info[id]
+  local title = tsk and tsk.current_title
+  if type(title) == "string" and title ~= "" then
+    return game.translate_string(title)
+  end
+  return ""
+end
+
+-- The news: the title of the task and, when known, what the player gets. reward_text - already a text or ""
+local function notify(id, reward_text)
+  if not opt("notify") then
+    return
+  end
+  local text = title_of(id)
+  if reward_text ~= nil and reward_text ~= "" then
+    local line = strformat(game.translate_string("st_gwd_autocomplete_notify_reward"), reward_text)
+    text = text ~= "" and (text .. " " .. line) or line
+  end
+  addons.tasks.news("st_gwd_autocomplete_notify", text ~= "" and text or nil)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 1. Tasks of addons
+----------------------------------------------------------------------------------------------------------------------
+
+-- May this addon task be closed remotely: it said so (def.remote_ok) and the options let its id pass
+local function addon_task_ok(id)
+  local task = addons.tasks.get(id)
+  local def = task and task.def
+  if type(def) ~= "table" or def.remote_ok ~= true then
+    return false
+  end
+  -- turn_in = false (or nothing to turn in to): the base completes such a task by itself, nothing to do here
+  if def.turn_in == false or (def.turn_in == nil and def.givers == nil) then
+    return false
+  end
+  if def.turn_in_refuse ~= nil or def.turn_in_refuse_text ~= nil then
+    return false
+  end
+  return mode_allows(id, task.owner)
+end
+
+local function close_addon_task(id)
+  if not addons.tasks.is_ready(id) then
+    return
+  end
+  local reward_text = addons.tasks.reward_text(nil, addons.tasks.get(id))
+  -- Set before the call: a task that is not in the PDA list ends inside complete() and sends "completed" at once
+  auto_closed[id] = true
+  if addons.tasks.complete(id) then
+    notify(id, reward_text)
+    log("addon task %s completed automatically", id)
+  else
+    auto_closed[id] = nil
+  end
+end
+
+-- gw_task_state(task_id, state, stage, owner, prev, reason)
+local function on_task_state(task_id, state, stage, owner, prev, reason)
+  if state == "ready" then
+    if enabled() and addon_task_ok(task_id) then
+      ready_since[task_id] = time_global()
+    end
+    return
+  end
+  ready_since[task_id] = nil
+  if state == "completed" then
+    if auto_closed[task_id] then
+      auto_closed[task_id] = nil
+      local info = addons.tasks.info(task_id)
+      local money = info and type(info.last_reward) == "table" and info.last_reward.money
+      apply_fee(fee_of(money))
+    end
+  else
+    auto_closed[task_id] = nil
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 2. Native tasks (task_manager.ltx)
+----------------------------------------------------------------------------------------------------------------------
+
+-- Fetch and delivery tasks need an item exchange with the NPC (dialogs.script): never closed from here
+local function native_is_fetch(id)
+  local ini = task_manager.task_ini
+  if ini:r_string_ex(id, "fetch_descr") ~= nil or ini:r_string_ex(id, "fetch_func") ~= nil then
+    return true
+  end
+  local functor = ini:r_string_ex(id, "status_functor")
+  return functor ~= nil and (string.find(functor, "fetch", 1, true) ~= nil or string.find(functor, "delivery", 1, true) ~= nil)
+end
+
+local function native_task_ok(id, tsk)
+  if type(tsk) ~= "table" or gw_tasks.is_registered(id) then
+    return false
+  end
+  -- forced_status is "doing" for tasks given in this session (not a reason to skip); "complete"/"fail" are already closing
+  if tsk.status == "fail" or tsk.status == "completed" or tsk.forced_status == "complete" or tsk.forced_status == "fail" or tsk.storyline == true then
+    return false
+  end
+  if tsk.stage == nil or not axr_task_manager.is_task_on_complete_stage(id) then
+    return false
+  end
+  -- The engine task must exist (a task in its repeat timeout has none)
+  if db.actor:get_task(id, true) == nil then
+    return false
+  end
+  return not native_is_fetch(id) and mode_allows(id, nil)
+end
+
+-- The money of the reward_money condlist; 0 (unknown) when any branch has effects (%...%): picking a section would run
+-- them (pick_section_from_condlist executes infop_set), so such a condlist is not evaluated at all
+local function native_money(tsk)
+  local cl = tsk.reward_money
+  if not cl then
+    return 0
+  end
+  for _, cond in ipairs(cl) do
+    if cond.infop_set and #cond.infop_set > 0 then
+      return 0
+    end
+  end
+  local value = xr_logic.pick_section_from_condlist(db.actor, db.actor, cl)
+  return tonumber(value) or 0
+end
+
+local function close_native_task(id, tsk)
+  -- Reward money is known only when the task has an explicit reward_money; most native tasks give the reward from
+  -- on_complete (reward_random_money ...) which is not evaluated here: then no reward line in the news
+  local money = native_money(tsk)
+  notify(id, money > 0 and addons.tasks.reward_text({money = money}) or "")
+  -- The reward is given by the engine callback (task_manager.task_callback -> give_reward) a bit later.
+  -- set_task_completed sets forced_status = "complete", so native_task_ok skips the task from now on
+  task_manager.get_task_manager():set_task_completed(id)
+  local fee = fee_of(money)
+  if fee > 0 then
+    pending_fee[id] = {fee = fee, t = time_global()}
+  end
+  log("native task %s completed automatically (money %s)", id, money)
+end
+
+local function poll_native(now, delay_ms)
+  local seen = {}
+  for id, tsk in pairs(task_manager.get_task_manager().task_info) do
+    if native_task_ok(id, tsk) then
+      local since = native_since[id] or now
+      if now - since >= delay_ms then
+        close_native_task(id, tsk)
+      else
+        seen[id] = since
+      end
+    end
+  end
+  native_since = seen
+end
+
+-- The commission of a native task: taken when the task is really completed (its info is gone or has the status
+-- "completed"); dropped when it failed or when nothing happened for a minute
+local function settle_native_fees(now)
+  local tm = task_manager.get_task_manager()
+  for id, entry in pairs(pending_fee) do
+    local tsk = tm.task_info[id]
+    if tsk and tsk.status == "completed" then
+      pending_fee[id] = nil
+      apply_fee(entry.fee)
+    elseif tsk == nil or tsk.status == "fail" or now - entry.t > 60000 then
+      -- the task vanished without the "completed" status (or failed, or timed out): no commission
+      pending_fee[id] = nil
+    end
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 3. The tick (addons.timer, once a second while a game runs)
+----------------------------------------------------------------------------------------------------------------------
+
+local function poll()
+  if not db.actor then
+    return
+  end
+  if not enabled() then
+    ready_since = {}
+    native_since = {}
+    return
+  end
+  local now = time_global()
+  local delay_ms = math.max(0, math.floor(tonumber(opt("delay")) or DEFAULT_DELAY_SEC)) * 1000
+
+  -- Tasks of addons: those seen ready (also after a load: the event "ready" does not come again)
+  local seen = {}
+  for _, id in ipairs(addons.tasks.list({status = "ready"})) do
+    if addon_task_ok(id) then
+      local since = ready_since[id] or now
+      if now - since >= delay_ms then
+        close_addon_task(id)
+      else
+        seen[id] = since
+      end
+    end
+  end
+  ready_since = seen
+
+  settle_native_fees(now)
+
+  -- Native tasks: not every tick, the list is walked once in native_poll_sec
+  if now >= next_native_poll then
+    next_native_poll = now + math.max(1, math.floor(tonumber(opt("poll")) or DEFAULT_POLL_SEC)) * 1000
+    poll_native(now, delay_ms)
+  end
+end
+
+-- The periodic timer is not persistent: every game start and load starts it again from here
+local function start_poll()
+  next_native_poll = 0
+  ready_since = {}
+  native_since = {}
+  addons.timer.start(TIMER_NAME, TICK_SEC, {period = TICK_SEC, owner = ADDON_ID})
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 4. Entry point
+----------------------------------------------------------------------------------------------------------------------
+
+-- on_load: registrations only (no alife(), no actor yet)
+function on_load(ctx)
+  log("on_load: version %s", ctx.version)
+
+  addons.options.register_tab({id = OPT_TAB, order = OPT_TAB_ORDER})
+  -- Ids carry the addon prefix: the label of a row is the string ui_mm_<id>, the hint - ui_mm_<id>_hint
+  addons.options.register(OPT_TAB, {id = "gwd_autocomplete_enabled", typ = "check", default = false})
+  addons.options.register(OPT_TAB,
+    {id = "gwd_autocomplete_mode", typ = "track", default = MODE_EXCEPT, min = MODE_ALL, max = MODE_ONLY, value_display = true})
+  addons.options.register(OPT_TAB,
+    {id = "gwd_autocomplete_commission", typ = "track", default = 0, min = 0, max = MAX_COMMISSION_PCT, value_display = true})
+  addons.options.register(OPT_TAB,
+    {id = "gwd_autocomplete_delay", typ = "track", default = DEFAULT_DELAY_SEC, min = 0, max = 10, value_display = true})
+  addons.options.register(OPT_TAB,
+    {id = "gwd_autocomplete_poll", typ = "track", default = DEFAULT_POLL_SEC, min = 1, max = 30, value_display = true})
+  addons.options.register(OPT_TAB, {id = "gwd_autocomplete_notify", typ = "check", default = true})
+
+  addons.timer.on(TIMER_NAME, poll)
+  RegisterScriptCallback("gw_task_state", on_task_state)
+  RegisterScriptCallback("actor_on_first_update", start_poll)
+  subscribed = true
+end
+
+-- Everything is registered by this module and goes away with it; the explicit removal is for addon_reload
+function on_unload(ctx)
+  if subscribed then
+    UnregisterScriptCallback("gw_task_state", on_task_state)
+    UnregisterScriptCallback("actor_on_first_update", start_poll)
+    subscribed = false
+  end
+  addons.timer.stop(TIMER_NAME, {owner = ADDON_ID})
+  ready_since = {}
+  native_since = {}
+  auto_closed = {}
+  pending_fee = {}
+end
